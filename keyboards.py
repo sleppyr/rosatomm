@@ -52,6 +52,7 @@ def shop_kb():
 def session_kb(sid):
     b = InlineKeyboardBuilder()
     b.row(InlineKeyboardButton(text="📩 Запросить код снова", callback_data=f"req:{sid}"))
+    b.row(InlineKeyboardButton(text="🩺 Проверить сессию", callback_data=f"chk:{sid}"))
     b.row(
         InlineKeyboardButton(text="📂 .session", callback_data=f"ss:{sid}"),
         InlineKeyboardButton(text="📁 tdata", callback_data=f"td:{sid}")

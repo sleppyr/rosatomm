@@ -2,14 +2,18 @@
 import os
 from pathlib import Path
 
-# === ENV (Railway / .env) ===
 MAIN_BOT_TOKEN = os.getenv("MAIN_BOT_TOKEN", "YOUR_MAIN_BOT_TOKEN")
 ADMIN_ID = int(os.getenv("ADMIN_ID", "8517129681"))
 
-API_ID = int(os.getenv("API_ID", "0"))
+API_ID = int(os.getenv("API_ID", "0") or 0)
 API_HASH = os.getenv("API_HASH", "your_api_hash")
 
-# === LIMITS ===
+# Лог-канал (ID канала/группы, бот должен быть админом). 0 = выкл
+LOG_CHANNEL_ID = int(os.getenv("LOG_CHANNEL_ID", "0") or 0)
+
+# Прокси для Telethon (socks5://user:pass@host:port или пусто)
+TELETHON_PROXY = os.getenv("TELETHON_PROXY", "")
+
 FREE_BOTS = 2
 FREE_CREATE = 3
 
@@ -24,7 +28,9 @@ SUB_MONTH_CREATE = 40
 SUB_UNLIM_BOTS = 99999
 SUB_UNLIM_CREATE = 99999
 
-# === PATHS ===
+# Автоудаление архивов старше N дней (0 = выкл)
+ARCHIVE_TTL_DAYS = int(os.getenv("ARCHIVE_TTL_DAYS", "7") or 7)
+
 BASE_DIR = Path(__file__).resolve().parent
 SESSIONS_DIR = BASE_DIR / "data" / "sessions"
 ARCHIVES_DIR = BASE_DIR / "data" / "archives"

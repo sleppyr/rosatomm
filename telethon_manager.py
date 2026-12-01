@@ -1,18 +1,36 @@
 # telethon_manager.py
 import os, zipfile, shutil
+from urllib.parse import urlparse
 from telethon import TelegramClient
-from telethon.errors import SessionPasswordNeededError, PhoneCodeInvalidError, PhoneNumberInvalidError, PhoneCodeExpiredError
+from telethon.errors import (
+    SessionPasswordNeededError, PhoneCodeInvalidError,
+    PhoneNumberInvalidError, PhoneCodeExpiredError
+)
 from telethon.tl.functions.auth import ResetAuthorizationsRequest
-from config import API_ID, API_HASH, SESSIONS_DIR, ARCHIVES_DIR, TDATA_DIR
+from config import API_ID, API_HASH, SESSIONS_DIR, ARCHIVES_DIR, TDATA_DIR, TELETHON_PROXY
 from database import update_session
 
 _pending = {}
 _phones = {}
 _hashes = {}
 
+def _proxy():
+    if not TELETHON_PROXY:
+        return None
+    # socks5://user:pass@host:port
+    u = urlparse(TELETHON_PROXY)
+    if u.scheme not in ("socks5", "socks4", "http"):
+        return None
+    import socks
+    ptype = {"socks5": socks.SOCKS5, "socks4": socks.SOCKS4, "http": socks.HTTP}[u.scheme]
+    return (ptype, u.hostname, u.port or 1080, True, u.username, u.password)
+
+def _client(path: str) -> TelegramClient:
+    return TelegramClient(path, API_ID, API_HASH, proxy=_proxy())
+
 async def start_login(sid, phone):
-    path = os.path.join(SESSIONS_DIR, f"s_{sid}")
-    client = TelegramClient(path, API_ID, API_HASH)
+    path = str(SESSIONS_DIR / f"s_{sid}")
+    client = _client(path)
     try:
         await client.connect()
         if await client.is_user_authorized():
@@ -37,9 +55,8 @@ async def submit_code(sid, code):
         return False, "no_session"
     try:
         await client.sign_in(_phones[sid], code, phone_code_hash=_hashes.get(sid, ""))
-        sfile = os.path.join(SESSIONS_DIR, f"s_{sid}.session")
+        sfile = str(SESSIONS_DIR / f"s_{sid}.session")
         await update_session(sid, status="logged", session_path=sfile)
-        # один раз пытаемся выкинуть другие сессии
         try:
             await client(ResetAuthorizationsRequest())
         except Exception:
@@ -62,7 +79,7 @@ async def submit_2fa(sid, password):
         return False, "no_session"
     try:
         await client.sign_in(password=password)
-        sfile = os.path.join(SESSIONS_DIR, f"s_{sid}.session")
+        sfile = str(SESSIONS_DIR / f"s_{sid}.session")
         await update_session(sid, status="logged", session_path=sfile)
         try:
             await client(ResetAuthorizationsRequest())
@@ -88,28 +105,43 @@ async def resend(sid):
         return await start_login(sid, phone)
     return False, "no_data"
 
+async def check_session_alive(session_path: str) -> bool:
+    if not session_path or not os.path.exists(session_path):
+        return False
+    # path without .session extension for Telethon
+    base = session_path[:-8] if session_path.endswith(".session") else session_path
+    client = _client(base)
+    try:
+        await client.connect()
+        ok = await client.is_user_authorized()
+        await client.disconnect()
+        return bool(ok)
+    except Exception:
+        try: await client.disconnect()
+        except: pass
+        return False
+
 async def pack_session(sid, phone):
-    src = os.path.join(SESSIONS_DIR, f"s_{sid}.session")
+    src = str(SESSIONS_DIR / f"s_{sid}.session")
     if not os.path.exists(src):
         return None
     name = f"session_{phone.replace('+','')}_{sid}.zip"
-    path = os.path.join(ARCHIVES_DIR, name)
+    path = str(ARCHIVES_DIR / name)
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
         z.write(src, arcname=os.path.basename(src))
     await update_session(sid, status="archived", session_path=path)
     return path
 
 async def pack_tdata(sid, phone):
-    src = os.path.join(SESSIONS_DIR, f"s_{sid}.session")
+    src = str(SESSIONS_DIR / f"s_{sid}.session")
     if not os.path.exists(src):
         return None
-    folder = os.path.join(TDATA_DIR, f"td_{sid}")
-    os.makedirs(folder, exist_ok=True)
-    shutil.copy(src, os.path.join(folder, "account.session"))
-    with open(os.path.join(folder, "info.txt"), "w") as f:
-        f.write(f"phone={phone}\nid={sid}\n")
+    folder = TDATA_DIR / f"td_{sid}"
+    folder.mkdir(parents=True, exist_ok=True)
+    shutil.copy(src, folder / "account.session")
+    (folder / "info.txt").write_text(f"phone={phone}\nid={sid}\n", encoding="utf-8")
     name = f"tdata_{phone.replace('+','')}_{sid}.zip"
-    path = os.path.join(ARCHIVES_DIR, name)
+    path = str(ARCHIVES_DIR / name)
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
         for root, _, files in os.walk(folder):
             for fn in files:

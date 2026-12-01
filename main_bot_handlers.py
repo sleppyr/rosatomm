@@ -289,6 +289,26 @@ async def ar(c: CallbackQuery):
     else:
         await c.answer("Ошибка", show_alert=True)
 
+
+@router.callback_query(F.data.startswith("chk:"))
+async def chk(c: CallbackQuery):
+    sid = int(c.data.split(":")[1])
+    s = await get_session(sid)
+    if not s or s[2] != c.from_user.id:
+        await c.answer("Нет", show_alert=True)
+        return
+    await c.answer("Проверяю…")
+    from telethon_manager import check_session_alive
+    # session_path may be zip after archive — prefer raw .session
+    from config import SESSIONS_DIR
+    raw = str(SESSIONS_DIR / f"s_{sid}.session")
+    path = raw if __import__("os").path.exists(raw) else (s[5] or "")
+    alive = await check_session_alive(path)
+    if alive:
+        await c.message.answer(f"🩺 <code>{s[3]}</code> — <b>жива</b>", parse_mode="HTML")
+    else:
+        await c.message.answer(f"🩺 <code>{s[3]}</code> — <b>мертва / нет файла</b>", parse_mode="HTML")
+
 @router.callback_query(F.data.startswith("take:"))
 async def take(c: CallbackQuery):
     sid = int(c.data.split(":")[1])
