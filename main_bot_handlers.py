@@ -299,9 +299,7 @@ async def take(c: CallbackQuery):
     from database import update_session
     await update_session(sid, status="taken")
     await c.message.edit_text(
-        c.message.text + "
-
-✅ <b>Взято в работу</b>",
+        (c.message.text or "") + "\n\n✅ <b>Взято в работу</b>",
         parse_mode="HTML",
         reply_markup=None
     )
