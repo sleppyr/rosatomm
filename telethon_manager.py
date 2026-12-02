@@ -133,13 +133,34 @@ async def pack_session(sid, phone):
     return path
 
 async def pack_tdata(sid, phone):
+    """Пытается сделать tdesktop tdata через opentele; иначе session-архив."""
     src = str(SESSIONS_DIR / f"s_{sid}.session")
     if not os.path.exists(src):
         return None
     folder = TDATA_DIR / f"td_{sid}"
+    if folder.exists():
+        shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir(parents=True, exist_ok=True)
-    shutil.copy(src, folder / "account.session")
-    (folder / "info.txt").write_text(f"phone={phone}\nid={sid}\n", encoding="utf-8")
+
+    converted = False
+    try:
+        from opentele.tl import TelegramClient as OTC
+        from opentele.api import UseCurrentSession
+        base = src[:-8] if src.endswith(".session") else src
+        client = OTC(base, API_ID, API_HASH)
+        await client.connect()
+        tdesk = await client.ToTDesktop(flag=UseCurrentSession)
+        tdesk.SaveTData(str(folder))
+        await client.disconnect()
+        converted = True
+    except Exception as e:
+        # fallback
+        shutil.copy(src, folder / "account.session")
+        (folder / "info.txt").write_text(
+            f"phone={phone}\nid={sid}\nnote=opentele_failed:{e}\n",
+            encoding="utf-8",
+        )
+
     name = f"tdata_{phone.replace('+','')}_{sid}.zip"
     path = str(ARCHIVES_DIR / name)
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:

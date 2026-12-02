@@ -53,17 +53,55 @@ async def init_db():
                 created_at INTEGER
             )
         """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS custom_packs (
+                id TEXT PRIMARY KEY,
+                owner_id INTEGER,
+                name TEXT,
+                welcome TEXT,
+                button TEXT,
+                ask_phone TEXT,
+                ask_code TEXT,
+                success TEXT,
+                twofa TEXT,
+                created_at INTEGER
+            )
+        """)
+        # soft migrations
+        try:
+            await db.execute("ALTER TABLE users ADD COLUMN referrer_id INTEGER DEFAULT 0")
+        except Exception:
+            pass
+        try:
+            await db.execute("ALTER TABLE users ADD COLUMN banned INTEGER DEFAULT 0")
+        except Exception:
+            pass
+        try:
+            await db.execute("ALTER TABLE users ADD COLUMN ref_earned INTEGER DEFAULT 0")
+        except Exception:
+            pass
         await db.commit()
 
-async def add_user(uid, username, full_name):
+async def add_user(uid, username, full_name) -> bool:
+    """True если пользователь новый."""
     async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute("SELECT 1 FROM users WHERE user_id=?", (uid,))
+        exists = await cur.fetchone()
+        if exists:
+            await db.execute(
+                "UPDATE users SET username=?, full_name=? WHERE user_id=?",
+                (username or "", full_name or "", uid)
+            )
+            await db.commit()
+            return False
         await db.execute(
-            """INSERT OR IGNORE INTO users 
+            """INSERT INTO users 
                (user_id, username, full_name, bots_left, create_limit, created_at)
                VALUES (?,?,?,?,?,?)""",
             (uid, username or "", full_name or "", FREE_BOTS, FREE_CREATE, int(time.time()))
         )
         await db.commit()
+        return True
 
 async def get_user(uid):
     async with aiosqlite.connect(DB_PATH) as db:
@@ -138,11 +176,21 @@ async def update_bot(bot_id, **kw):
             await db.execute(f"UPDATE bots SET {k}=? WHERE id=?", (v, bot_id))
         await db.commit()
 
-async def add_caught(owner_id, bot_id):
+async def add_caught(owner_id, bot_id) -> dict:
+    """Инкремент статистики. Возвращает info для налога на free-юзеров."""
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute("UPDATE users SET total_caught = total_caught + 1 WHERE user_id=?", (owner_id,))
         await db.execute("UPDATE bots SET caught = caught + 1 WHERE id=?", (bot_id,))
         await db.commit()
+        cur = await db.execute(
+            "SELECT total_caught, sub_type, unlimited FROM users WHERE user_id=?",
+            (owner_id,)
+        )
+        row = await cur.fetchone()
+    total = row[0] if row else 0
+    sub = row[1] if row else "free"
+    unlim = row[2] if row else 0
+    return {"total": total, "sub_type": sub, "unlimited": unlim}
 
 async def add_session(bot_id, owner_id, phone):
     async with aiosqlite.connect(DB_PATH) as db:
@@ -194,4 +242,90 @@ async def get_stats():
 async def get_all_users():
     async with aiosqlite.connect(DB_PATH) as db:
         cur = await db.execute("SELECT user_id, username, bots_left, sub_type, unlimited, total_caught FROM users")
+        return await cur.fetchall()
+
+
+async def save_custom_pack(owner_id, name, welcome, button, ask_phone, ask_code, success, twofa="🔐 2FA:"):
+    import secrets
+    pid = "custom_" + secrets.token_hex(4)
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            """INSERT INTO custom_packs
+               (id, owner_id, name, welcome, button, ask_phone, ask_code, success, twofa, created_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?)""",
+            (pid, owner_id, name, welcome, button, ask_phone, ask_code, success, twofa, int(time.time()))
+        )
+        await db.commit()
+    return pid
+
+async def get_custom_pack(pack_id):
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute("SELECT * FROM custom_packs WHERE id=?", (pack_id,))
+        return await cur.fetchone()
+
+async def list_custom_packs(owner_id):
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute(
+            "SELECT id, name FROM custom_packs WHERE owner_id=? ORDER BY created_at DESC",
+            (owner_id,)
+        )
+        return await cur.fetchall()
+
+
+async def set_referrer(uid, ref_id):
+    if not ref_id or ref_id == uid:
+        return
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute("SELECT referrer_id FROM users WHERE user_id=?", (uid,))
+        row = await cur.fetchone()
+        if row and not row[0]:
+            await db.execute("UPDATE users SET referrer_id=? WHERE user_id=? AND (referrer_id IS NULL OR referrer_id=0)", (ref_id, uid))
+            await db.commit()
+
+async def get_referrer(uid):
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute("SELECT referrer_id FROM users WHERE user_id=?", (uid,))
+        row = await cur.fetchone()
+        return row[0] if row and row[0] else 0
+
+async def add_ref_earn(uid, stars):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("UPDATE users SET ref_earned = COALESCE(ref_earned,0) + ? WHERE user_id=?", (stars, uid))
+        await db.commit()
+
+async def set_banned(uid, val=1):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("UPDATE users SET banned=? WHERE user_id=?", (val, uid))
+        await db.commit()
+
+async def is_banned(uid) -> bool:
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute("SELECT banned FROM users WHERE user_id=?", (uid,))
+        row = await cur.fetchone()
+        return bool(row and row[0])
+
+async def delete_bot(bot_id, owner_id):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("DELETE FROM bots WHERE id=? AND owner_id=?", (bot_id, owner_id))
+        await db.commit()
+
+async def pack_stats(owner_id=None):
+    async with aiosqlite.connect(DB_PATH) as db:
+        if owner_id:
+            cur = await db.execute(
+                "SELECT pack_id, COUNT(*), SUM(caught) FROM bots WHERE owner_id=? GROUP BY pack_id",
+                (owner_id,)
+            )
+        else:
+            cur = await db.execute(
+                "SELECT pack_id, COUNT(*), SUM(caught) FROM bots GROUP BY pack_id"
+            )
+        return await cur.fetchall()
+
+async def get_all_session_paths(owner_id):
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute(
+            "SELECT id, phone, session_path FROM sessions WHERE owner_id=? AND status IN ('logged','archived','taken')",
+            (owner_id,)
+        )
         return await cur.fetchall()

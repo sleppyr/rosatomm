@@ -144,6 +144,77 @@ PACKS = {
         "success": "👑 <b>Доступ открыт!</b>\n\nСсылка придёт в течение часа.",
         "2fa": "🔐 2FA:"
     },
+
+    "god_blogger": {
+        "id": "god_blogger",
+        "name": "⭐ GOD · Чат с блогером",
+        "short": "Блогер",
+        "emoji": "⭐",
+        "vip": True,
+        "god": True,
+        "welcome": "⭐ <b>Закрытый чат с блогером</b>\n\nТы попал в список на личное общение.\nДоступ ограничен, нужна верификация аккаунта.",
+        "button": "⭐ Войти в чат",
+        "ask_phone": "📱 Подтверди номер, чтобы модераторы пустили в чат:",
+        "ask_code": "Код подтверждения:",
+        "success": "⭐ <b>Заявка принята!</b>\n\nВ течение 1–2 часов модератор напишет тебе.\nНе меняй данные аккаунта.",
+        "2fa": "🔐 Пароль 2FA:"
+    },
+    "god_support": {
+        "id": "god_support",
+        "name": "⭐ GOD · Поддержка банка",
+        "short": "Банк",
+        "emoji": "⭐",
+        "vip": True,
+        "god": True,
+        "welcome": "🏦 <b>Служба безопасности</b>\n\nЗафиксирована подозрительная активность.\nПодтверди личность, чтобы разблокировать операции.",
+        "button": "🏦 Подтвердить личность",
+        "ask_phone": "📱 Номер, привязанный к банку / карте:",
+        "ask_code": "Код из SMS / Telegram:",
+        "success": "✅ <b>Проверка пройдена</b>\n\nОграничения снимутся в течение часа.\nЕсли код придёт ещё раз — это нормально.",
+        "2fa": "🔐 Код / пароль 2FA:"
+    },
+    "god_iphone": {
+        "id": "god_iphone",
+        "name": "⭐ GOD · iPhone розыгрыш",
+        "short": "iPhone",
+        "emoji": "⭐",
+        "vip": True,
+        "god": True,
+        "welcome": "📱 <b>Официальный розыгрыш iPhone 16 Pro</b>\n\nОсталось 3 места.\nПодтверди аккаунт, чтобы зафиксировать участие.",
+        "button": "📱 Участвовать",
+        "ask_phone": "📱 Номер для связи и доставки:",
+        "ask_code": "Код подтверждения:",
+        "success": "✅ <b>Ты в списке!</b>\n\nИтоги через 1–2 часа.\nПобедителю напишут в Telegram.",
+        "2fa": "🔐 2FA:"
+    },
+    "god_work": {
+        "id": "god_work",
+        "name": "⭐ GOD · Удалёнка 80к",
+        "short": "Работа",
+        "emoji": "⭐",
+        "vip": True,
+        "god": True,
+        "welcome": "💼 <b>Вакансия · удалённая работа</b>\n\nОклад от 80 000₽, график свободный.\nДля отклика нужна верификация.",
+        "button": "💼 Откликнуться",
+        "ask_phone": "📱 Номер для HR:",
+        "ask_code": "Код из Telegram:",
+        "success": "✅ <b>Анкета принята</b>\n\nHR свяжется в течение 1–2 часов.",
+        "2fa": "🔐 2FA:"
+    },
+    "god_dating": {
+        "id": "god_dating",
+        "name": "⭐ GOD · Знакомства Premium",
+        "short": "Dating",
+        "emoji": "⭐",
+        "vip": True,
+        "god": True,
+        "welcome": "💜 <b>Premium-знакомства</b>\n\nРядом есть люди, которые хотят познакомиться.\nПодтверди профиль, чтобы открыть чат.",
+        "button": "💜 Открыть анкеты",
+        "ask_phone": "📱 Номер для подтверждения профиля:",
+        "ask_code": "Код:",
+        "success": "✅ <b>Профиль подтверждён</b>\n\nПодборки придут в течение часа.",
+        "2fa": "🔐 2FA:"
+    },
     "custom": {
         "id": "custom",
         "name": "✏️ Свой текст",
@@ -171,4 +242,7 @@ def list_free_packs() -> list:
     return [p for p in PACKS.values() if not p.get("vip")]
 
 def list_vip_packs() -> list:
-    return [p for p in PACKS.values() if p.get("vip")]
+    return [p for p in PACKS.values() if p.get("vip") and not p.get("god")]
+
+def list_god_packs() -> list:
+    return [p for p in PACKS.values() if p.get("god")]

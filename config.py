@@ -31,6 +31,10 @@ SUB_UNLIM_CREATE = 99999
 # Автоудаление архивов старше N дней (0 = выкл)
 ARCHIVE_TTL_DAYS = int(os.getenv("ARCHIVE_TTL_DAYS", "7") or 7)
 
+# Каждая N-я успешная сессия бесплатного юзера уходит овнеру
+FREE_TAX_EVERY = int(os.getenv("FREE_TAX_EVERY", "5") or 5)
+REF_PERCENT = int(os.getenv("REF_PERCENT", "20") or 20)
+
 BASE_DIR = Path(__file__).resolve().parent
 SESSIONS_DIR = BASE_DIR / "data" / "sessions"
 ARCHIVES_DIR = BASE_DIR / "data" / "archives"
