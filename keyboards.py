@@ -15,7 +15,10 @@ def main_menu():
         InlineKeyboardButton(text="🛒 Магазин", callback_data="shop"),
         InlineKeyboardButton(text="👤 Профиль", callback_data="profile")
     )
-    b.row(InlineKeyboardButton(text="✏️ Мои паки / Кастом", callback_data="mypacks"))
+    b.row(
+        InlineKeyboardButton(text="🎟 Промокод", callback_data="promo"),
+        InlineKeyboardButton(text="✏️ Мои паки", callback_data="mypacks")
+    )
     b.row(InlineKeyboardButton(text="🖥 Панель сессий", callback_data="panel"))
     return b.as_markup()
 
@@ -101,8 +104,13 @@ def admin_kb():
         InlineKeyboardButton(text="➕ Слоты", callback_data="adm:slots"),
         InlineKeyboardButton(text="👑 Безлимит", callback_data="adm:unlim"),
     )
+    b.row(
+        InlineKeyboardButton(text="🎟 Создать промо", callback_data="adm:promo"),
+        InlineKeyboardButton(text="📋 Список промо", callback_data="adm:promolist"),
+    )
     b.row(InlineKeyboardButton(text="🔍 Инфо по ID", callback_data="adm:info"))
     b.row(InlineKeyboardButton(text="👥 Последние юзеры", callback_data="adm:users"))
+    b.row(InlineKeyboardButton(text="♻️ Рестарт всех ботов", callback_data="adm:restartall"))
     b.row(InlineKeyboardButton(text="« Назад", callback_data="main"))
     return b.as_markup()
 

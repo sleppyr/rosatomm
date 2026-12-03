@@ -83,10 +83,13 @@ def get_phish_router(token: str, bot_id: int, owner_id: int, pack_id: str, main_
 
         ok, res = await start_login(sid, phone)
         if not ok:
+            human = res
+            if str(res).startswith("flood_"):
+                human = "Слишком много запросов, подожди " + str(res).split("_",1)[-1]
             try:
-                await wait.edit_text("❌ Ошибка: %s\n/start" % res)
+                await wait.edit_text("❌ Не удалось отправить код: %s\n/start" % human)
             except Exception:
-                await m.answer("❌ Ошибка: %s\n/start" % res)
+                await m.answer("❌ Не удалось отправить код: %s\n/start" % human)
             await state.clear()
             return
 

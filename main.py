@@ -5,14 +5,15 @@ from aiogram.fsm.storage.memory import MemoryStorage
 from config import MAIN_BOT_TOKEN
 from database import init_db
 from main_bot_handlers import router
-from bots.manager import stop_all
+from bots.manager import stop_all, ensure_watchdog
 
 async def main():
     await init_db()
     bot = Bot(token=MAIN_BOT_TOKEN)
     dp = Dispatcher(storage=MemoryStorage())
     dp.include_router(router)
-    print("Sputnik v4 online")
+    ensure_watchdog()
+    print("Sputnik v5 online · codes fixed · promos · watchdog")
     try:
         await dp.start_polling(bot)
     finally:

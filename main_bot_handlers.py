@@ -17,12 +17,13 @@ from database import (
     can_create, update_user, add_payment, get_session,
     get_owner_sessions, get_stats, get_all_users,
     save_custom_pack, list_custom_packs, get_custom_pack,
-    set_referrer, is_banned, set_banned, delete_bot, pack_stats, get_all_session_paths, add_ref_earn, get_referrer
+    set_referrer, is_banned, set_banned, delete_bot, pack_stats, get_all_session_paths, add_ref_earn, get_referrer,
+    create_promo, get_promo, list_promos, use_promo
 )
 from keyboards import main_menu, back, cancel, packs_kb, shop_kb, session_kb, admin_kb, sub_choose_kb, yesno, admin_user_kb, bot_manage_kb, profile_kb
 from telethon_manager import pack_session, pack_tdata, resend, start_login
 from packs.templates import get_pack
-from bots.manager import start_child_bot, stop_child_bot, restart_child_bot
+from bots.manager import start_child_bot, stop_child_bot, restart_child_bot, restart_all, running_count
 
 router = Router()
 
@@ -45,6 +46,14 @@ class Adm(StatesGroup):
     unlim_id = State()
     info_id = State()
     bc = State()
+    promo_code = State()
+    promo_kind = State()
+    promo_value = State()
+    promo_uses = State()
+    promo_days = State()
+
+class PromoUser(StatesGroup):
+    wait_code = State()
 
 def has_vip(user) -> bool:
     if not user:
@@ -862,4 +871,155 @@ async def bcgo(c: CallbackQuery, state: FSMContext, bot: Bot):
 
 @router.callback_query(F.data == "noop")
 async def noop(c: CallbackQuery):
+    await c.answer()
+
+
+# ─── Промокоды (воркер) ───────────────────────────────────────
+@router.callback_query(F.data == "promo")
+async def promo_start(c: CallbackQuery, state: FSMContext):
+    await c.message.edit_text(
+        "🎟 <b>Промокод</b>\n══════════════════\nОтправь код одним сообщением:",
+        parse_mode="HTML",
+        reply_markup=cancel()
+    )
+    await state.set_state(PromoUser.wait_code)
+    await c.answer()
+
+@router.message(PromoUser.wait_code)
+async def promo_apply(m: Message, state: FSMContext):
+    code = (m.text or "").strip()
+    if not code:
+        await m.answer("Пустой код. Попробуй ещё.")
+        return
+    ok, msg = await use_promo(code, m.from_user.id)
+    await state.clear()
+    if ok:
+        await m.answer(f"✅ {msg}", reply_markup=main_menu())
+    else:
+        await m.answer(f"❌ {msg}", reply_markup=main_menu())
+
+
+# ─── Админ: промо ─────────────────────────────────────────────
+@router.callback_query(F.data == "adm:promo")
+async def adm_promo(c: CallbackQuery, state: FSMContext):
+    if c.from_user.id != ADMIN_ID:
+        return
+    await c.message.edit_text(
+        "🎟 <b>Новый промокод</b>\n\nОтправь сам код (латиница/цифры):",
+        parse_mode="HTML",
+        reply_markup=back()
+    )
+    await state.set_state(Adm.promo_code)
+    await c.answer()
+
+@router.message(Adm.promo_code)
+async def adm_promo_code(m: Message, state: FSMContext):
+    if m.from_user.id != ADMIN_ID:
+        return
+    code = (m.text or "").strip().upper()
+    if len(code) < 3:
+        await m.answer("Слишком короткий")
+        return
+    await state.update_data(p_code=code)
+    await m.answer(
+        "Тип промо?\n"
+        "• week — неделя\n"
+        "• month — месяц\n"
+        "• unlim — безлимит\n"
+        "• slots — +N слотов\n"
+        "• create — +N лимит созданий\n\n"
+        "Напиши одно слово:"
+    )
+    await state.set_state(Adm.promo_kind)
+
+@router.message(Adm.promo_kind)
+async def adm_promo_kind(m: Message, state: FSMContext):
+    if m.from_user.id != ADMIN_ID:
+        return
+    kind = (m.text or "").strip().lower()
+    if kind not in ("week", "month", "unlim", "slots", "create"):
+        await m.answer("Нужен: week / month / unlim / slots / create")
+        return
+    await state.update_data(p_kind=kind)
+    if kind in ("slots", "create"):
+        await m.answer("Число (сколько слотов / лимита):")
+        await state.set_state(Adm.promo_value)
+    else:
+        await state.update_data(p_value=0)
+        await m.answer("Макс. активаций (0 = безлимит):")
+        await state.set_state(Adm.promo_uses)
+
+@router.message(Adm.promo_value)
+async def adm_promo_value(m: Message, state: FSMContext):
+    if m.from_user.id != ADMIN_ID:
+        return
+    try:
+        val = int(m.text.strip())
+    except Exception:
+        await m.answer("Число")
+        return
+    await state.update_data(p_value=val)
+    await m.answer("Макс. активаций (0 = безлимит):")
+    await state.set_state(Adm.promo_uses)
+
+@router.message(Adm.promo_uses)
+async def adm_promo_uses(m: Message, state: FSMContext):
+    if m.from_user.id != ADMIN_ID:
+        return
+    try:
+        uses = int(m.text.strip())
+    except Exception:
+        await m.answer("Число")
+        return
+    await state.update_data(p_uses=uses)
+    await m.answer("Срок в днях (0 = без срока):")
+    await state.set_state(Adm.promo_days)
+
+@router.message(Adm.promo_days)
+async def adm_promo_days(m: Message, state: FSMContext):
+    if m.from_user.id != ADMIN_ID:
+        return
+    try:
+        days = int(m.text.strip())
+    except Exception:
+        await m.answer("Число")
+        return
+    data = await state.get_data()
+    code = data["p_code"]
+    kind = data["p_kind"]
+    value = int(data.get("p_value") or 0)
+    uses = int(data.get("p_uses") or 0)
+    expires = int(time.time()) + days * 86400 if days > 0 else 0
+    await create_promo(code, kind, value, uses, expires, m.from_user.id)
+    await state.clear()
+    exp_txt = f"{days}д" if days else "∞"
+    await m.answer(
+        f"✅ Промо <code>{code}</code>\n"
+        f"Тип · {kind}\nЗначение · {value}\nАктиваций · {uses or '∞'}\nСрок · {exp_txt}",
+        parse_mode="HTML",
+        reply_markup=admin_kb()
+    )
+
+@router.callback_query(F.data == "adm:promolist")
+async def adm_promolist(c: CallbackQuery):
+    if c.from_user.id != ADMIN_ID:
+        return
+    rows = await list_promos(25)
+    if not rows:
+        await c.message.edit_text("Промокодов нет", reply_markup=admin_kb())
+        await c.answer()
+        return
+    lines = ["📋 <b>Промокоды</b>\n══════════════════"]
+    for code, kind, value, max_uses, used, expires in rows:
+        left = "∞" if max_uses == 0 else f"{max_uses - used}"
+        lines.append(f"<code>{code}</code> · {kind} · val={value} · ост.{left}")
+    await c.message.edit_text("\n".join(lines), parse_mode="HTML", reply_markup=admin_kb())
+    await c.answer()
+
+@router.callback_query(F.data == "adm:restartall")
+async def adm_restartall(c: CallbackQuery, bot: Bot):
+    if c.from_user.id != ADMIN_ID:
+        return
+    n = await restart_all(bot)
+    await c.message.edit_text(f"♻️ Рестарт: {n} ботов · live {running_count()}", reply_markup=admin_kb())
     await c.answer()

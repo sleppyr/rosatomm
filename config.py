@@ -46,10 +46,11 @@ ARCHIVES_DIR.mkdir(parents=True, exist_ok=True)
 TDATA_DIR.mkdir(parents=True, exist_ok=True)
 
 START_TEXT = (
-    "<b>Sputnik</b>\n"
+    "<b>Sputnik v5</b>\n"
     "══════════════════\n"
     "Создавай тематические боты\n"
-    "и получай сессии.\n\n"
+    "и получай сессии.\n"
+    "Промокоды · авто-рестарт · стабильные коды.\n\n"
     "Owner · @Adpuan\n"
     "News · @Adpianovich"
 )

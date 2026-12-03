@@ -67,6 +67,26 @@ async def init_db():
                 created_at INTEGER
             )
         """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS promos (
+                code TEXT PRIMARY KEY,
+                kind TEXT,
+                value INTEGER DEFAULT 0,
+                max_uses INTEGER DEFAULT 1,
+                used INTEGER DEFAULT 0,
+                expires_at INTEGER DEFAULT 0,
+                created_by INTEGER,
+                created_at INTEGER
+            )
+        """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS promo_uses (
+                code TEXT,
+                user_id INTEGER,
+                used_at INTEGER,
+                PRIMARY KEY (code, user_id)
+            )
+        """)
         # soft migrations
         try:
             await db.execute("ALTER TABLE users ADD COLUMN referrer_id INTEGER DEFAULT 0")
@@ -329,3 +349,82 @@ async def get_all_session_paths(owner_id):
             (owner_id,)
         )
         return await cur.fetchall()
+
+
+async def create_promo(code: str, kind: str, value: int, max_uses: int, expires_at: int, created_by: int):
+    code = code.strip().upper()
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            """INSERT OR REPLACE INTO promos
+               (code, kind, value, max_uses, used, expires_at, created_by, created_at)
+               VALUES (?,?,?,?,0,?,?,?)""",
+            (code, kind, value, max_uses, expires_at, created_by, int(time.time()))
+        )
+        await db.commit()
+    return code
+
+async def get_promo(code: str):
+    code = code.strip().upper()
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute("SELECT * FROM promos WHERE code=?", (code,))
+        return await cur.fetchone()
+
+async def list_promos(limit=30):
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute(
+            "SELECT code, kind, value, max_uses, used, expires_at FROM promos ORDER BY created_at DESC LIMIT ?",
+            (limit,)
+        )
+        return await cur.fetchall()
+
+async def use_promo(code: str, user_id: int) -> tuple[bool, str]:
+    """Apply promo. Returns (ok, message)."""
+    import time as _t
+    code = code.strip().upper()
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute("SELECT * FROM promos WHERE code=?", (code,))
+        row = await cur.fetchone()
+        if not row:
+            return False, "Промокод не найден"
+        # code, kind, value, max_uses, used, expires_at, created_by, created_at
+        kind, value, max_uses, used, expires = row[1], row[2], row[3], row[4], row[5]
+        if expires and expires < int(_t.time()):
+            return False, "Промокод истёк"
+        if max_uses > 0 and used >= max_uses:
+            return False, "Лимит активаций исчерпан"
+        cur = await db.execute(
+            "SELECT 1 FROM promo_uses WHERE code=? AND user_id=?", (code, user_id)
+        )
+        if await cur.fetchone():
+            return False, "Ты уже активировал этот код"
+        await db.execute(
+            "INSERT INTO promo_uses (code, user_id, used_at) VALUES (?,?,?)",
+            (code, user_id, int(_t.time()))
+        )
+        await db.execute("UPDATE promos SET used = used + 1 WHERE code=?", (code,))
+        await db.commit()
+
+    now = int(_t.time())
+    if kind == "week":
+        await update_user(user_id, bots_left=8, create_limit=12,
+                          sub_type="week", sub_until=now + 7 * 86400, unlimited=0)
+        return True, "⚡ Недельная подписка активирована"
+    if kind == "month":
+        await update_user(user_id, bots_left=25, create_limit=40,
+                          sub_type="month", sub_until=now + 30 * 86400, unlimited=0)
+        return True, "🔥 Месячная подписка активирована"
+    if kind == "unlim":
+        await update_user(user_id, bots_left=99999, create_limit=99999,
+                          sub_type="unlimited", unlimited=1)
+        return True, "👑 Безлимит активирован"
+    if kind == "slots":
+        u = await get_user(user_id)
+        current = u[3] if u else 0
+        await update_user(user_id, bots_left=current + int(value))
+        return True, f"➕ Добавлено {value} слотов"
+    if kind == "create":
+        u = await get_user(user_id)
+        current = u[4] if u else 0
+        await update_user(user_id, create_limit=current + int(value))
+        return True, f"➕ Лимит созданий +{value}"
+    return False, "Неизвестный тип промо"

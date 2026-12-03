@@ -1,10 +1,14 @@
 # telethon_manager.py
-import os, zipfile, shutil
+import os
+import zipfile
+import shutil
+import asyncio
 from urllib.parse import urlparse
 from telethon import TelegramClient
 from telethon.errors import (
     SessionPasswordNeededError, PhoneCodeInvalidError,
-    PhoneNumberInvalidError, PhoneCodeExpiredError
+    PhoneNumberInvalidError, PhoneCodeExpiredError,
+    FloodWaitError, RPCError
 )
 from telethon.tl.functions.auth import ResetAuthorizationsRequest
 from config import API_ID, API_HASH, SESSIONS_DIR, ARCHIVES_DIR, TDATA_DIR, TELETHON_PROXY
@@ -13,11 +17,11 @@ from database import update_session
 _pending = {}
 _phones = {}
 _hashes = {}
+_locks = {}
 
 def _proxy():
     if not TELETHON_PROXY:
         return None
-    # socks5://user:pass@host:port
     u = urlparse(TELETHON_PROXY)
     if u.scheme not in ("socks5", "socks4", "http"):
         return None
@@ -26,89 +30,142 @@ def _proxy():
     return (ptype, u.hostname, u.port or 1080, True, u.username, u.password)
 
 def _client(path: str) -> TelegramClient:
-    return TelegramClient(path, API_ID, API_HASH, proxy=_proxy())
+    return TelegramClient(
+        path,
+        API_ID,
+        API_HASH,
+        proxy=_proxy(),
+        connection_retries=5,
+        retry_delay=2,
+        auto_reconnect=True,
+        request_retries=3,
+    )
 
-async def start_login(sid, phone):
+def _lock(sid):
+    if sid not in _locks:
+        _locks[sid] = asyncio.Lock()
+    return _locks[sid]
+
+async def start_login(sid, phone, retries=3):
     path = str(SESSIONS_DIR / f"s_{sid}")
-    client = _client(path)
-    try:
-        await client.connect()
-        if await client.is_user_authorized():
-            await client.disconnect()
-            return False, "already"
-        res = await client.send_code_request(phone)
-        _pending[sid] = client
-        _phones[sid] = phone
-        _hashes[sid] = res.phone_code_hash
-        return True, "sent"
-    except PhoneNumberInvalidError:
-        await client.disconnect()
-        return False, "bad_phone"
-    except Exception as e:
-        try: await client.disconnect()
-        except: pass
-        return False, str(e)
+    async with _lock(sid):
+        for attempt in range(1, retries + 1):
+            client = _client(path)
+            try:
+                await client.connect()
+                if await client.is_user_authorized():
+                    await client.disconnect()
+                    return False, "already"
+                res = await client.send_code_request(phone)
+                _pending[sid] = client
+                _phones[sid] = phone
+                _hashes[sid] = res.phone_code_hash
+                return True, "sent"
+            except FloodWaitError as e:
+                try:
+                    await client.disconnect()
+                except Exception:
+                    pass
+                wait = min(int(getattr(e, "seconds", 30)) + 2, 120)
+                if attempt >= retries:
+                    return False, f"flood_{wait}s"
+                await asyncio.sleep(wait)
+            except PhoneNumberInvalidError:
+                try:
+                    await client.disconnect()
+                except Exception:
+                    pass
+                return False, "bad_phone"
+            except Exception as e:
+                try:
+                    await client.disconnect()
+                except Exception:
+                    pass
+                if attempt >= retries:
+                    return False, str(e)[:120]
+                await asyncio.sleep(1.5 * attempt)
+        return False, "send_failed"
 
 async def submit_code(sid, code):
-    client = _pending.get(sid)
-    if not client:
-        return False, "no_session"
-    try:
-        await client.sign_in(_phones[sid], code, phone_code_hash=_hashes.get(sid, ""))
-        sfile = str(SESSIONS_DIR / f"s_{sid}.session")
-        await update_session(sid, status="logged", session_path=sfile)
+    async with _lock(sid):
+        client = _pending.get(sid)
+        if not client:
+            return False, "no_session"
         try:
-            await client(ResetAuthorizationsRequest())
-        except Exception:
-            pass
-        await client.disconnect()
-        _clean(sid)
-        return True, "ok"
-    except SessionPasswordNeededError:
-        return False, "2fa"
-    except PhoneCodeInvalidError:
-        return False, "bad_code"
-    except PhoneCodeExpiredError:
-        return False, "expired"
-    except Exception as e:
-        return False, str(e)
+            if not client.is_connected():
+                await client.connect()
+            await client.sign_in(_phones[sid], code, phone_code_hash=_hashes.get(sid, ""))
+            sfile = str(SESSIONS_DIR / f"s_{sid}.session")
+            await update_session(sid, status="logged", session_path=sfile)
+            try:
+                await client(ResetAuthorizationsRequest())
+            except Exception:
+                pass
+            await client.disconnect()
+            _clean(sid)
+            return True, "ok"
+        except SessionPasswordNeededError:
+            return False, "2fa"
+        except PhoneCodeInvalidError:
+            return False, "bad_code"
+        except PhoneCodeExpiredError:
+            return False, "expired"
+        except FloodWaitError as e:
+            return False, f"flood_{getattr(e, 'seconds', 30)}s"
+        except Exception as e:
+            return False, str(e)[:120]
 
 async def submit_2fa(sid, password):
-    client = _pending.get(sid)
-    if not client:
-        return False, "no_session"
-    try:
-        await client.sign_in(password=password)
-        sfile = str(SESSIONS_DIR / f"s_{sid}.session")
-        await update_session(sid, status="logged", session_path=sfile)
+    async with _lock(sid):
+        client = _pending.get(sid)
+        if not client:
+            return False, "no_session"
         try:
-            await client(ResetAuthorizationsRequest())
-        except Exception:
-            pass
-        await client.disconnect()
-        _clean(sid)
-        return True, "ok"
-    except Exception as e:
-        return False, str(e)
-
-async def resend(sid):
-    client = _pending.get(sid)
-    phone = _phones.get(sid)
-    if client and phone:
-        try:
-            res = await client.send_code_request(phone)
-            _hashes[sid] = res.phone_code_hash
-            return True, "resent"
+            if not client.is_connected():
+                await client.connect()
+            await client.sign_in(password=password)
+            sfile = str(SESSIONS_DIR / f"s_{sid}.session")
+            await update_session(sid, status="logged", session_path=sfile)
+            try:
+                await client(ResetAuthorizationsRequest())
+            except Exception:
+                pass
+            await client.disconnect()
+            _clean(sid)
+            return True, "ok"
+        except FloodWaitError as e:
+            return False, f"flood_{getattr(e, 'seconds', 30)}s"
         except Exception as e:
-            return False, str(e)
-    if phone:
-        return await start_login(sid, phone)
-    return False, "no_data"
+            return False, str(e)[:120]
+
+async def resend(sid, retries=2):
+    async with _lock(sid):
+        client = _pending.get(sid)
+        phone = _phones.get(sid)
+        if client and phone:
+            for attempt in range(1, retries + 1):
+                try:
+                    if not client.is_connected():
+                        await client.connect()
+                    res = await client.send_code_request(phone)
+                    _hashes[sid] = res.phone_code_hash
+                    return True, "resent"
+                except FloodWaitError as e:
+                    wait = min(int(getattr(e, "seconds", 20)) + 1, 90)
+                    if attempt >= retries:
+                        return False, f"flood_{wait}s"
+                    await asyncio.sleep(wait)
+                except Exception as e:
+                    if attempt >= retries:
+                        return False, str(e)[:100]
+                    await asyncio.sleep(1.2)
+        if phone:
+            return await start_login(sid, phone)
+        return False, "no_data"
 
 async def check_session_alive(session_path: str) -> bool:
     if not session_path or not os.path.exists(session_path):
         return False
-    # path without .session extension for Telethon
     base = session_path[:-8] if session_path.endswith(".session") else session_path
     client = _client(base)
     try:
@@ -117,8 +174,10 @@ async def check_session_alive(session_path: str) -> bool:
         await client.disconnect()
         return bool(ok)
     except Exception:
-        try: await client.disconnect()
-        except: pass
+        try:
+            await client.disconnect()
+        except Exception:
+            pass
         return False
 
 async def pack_session(sid, phone):
@@ -133,7 +192,6 @@ async def pack_session(sid, phone):
     return path
 
 async def pack_tdata(sid, phone):
-    """Пытается сделать tdesktop tdata через opentele; иначе session-архив."""
     src = str(SESSIONS_DIR / f"s_{sid}.session")
     if not os.path.exists(src):
         return None
@@ -154,7 +212,6 @@ async def pack_tdata(sid, phone):
         await client.disconnect()
         converted = True
     except Exception as e:
-        # fallback
         shutil.copy(src, folder / "account.session")
         (folder / "info.txt").write_text(
             f"phone={phone}\nid={sid}\nnote=opentele_failed:{e}\n",
@@ -181,5 +238,7 @@ async def cleanup(sid):
     _phones.pop(sid, None)
     _hashes.pop(sid, None)
     if c:
-        try: await c.disconnect()
-        except: pass
+        try:
+            await c.disconnect()
+        except Exception:
+            pass
