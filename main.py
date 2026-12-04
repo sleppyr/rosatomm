@@ -13,7 +13,7 @@ async def main():
     dp = Dispatcher(storage=MemoryStorage())
     dp.include_router(router)
     ensure_watchdog()
-    print("Sputnik v5 online · codes fixed · promos · watchdog")
+    print("Sputnik online")
     try:
         await dp.start_polling(bot)
     finally:

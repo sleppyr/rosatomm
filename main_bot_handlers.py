@@ -7,10 +7,13 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 
 from config import (
-    ADMIN_ID, START_TEXT,
+    ADMIN_ID, START_TEXT, CAPTCHA_EMOJIS,
     SUB_WEEK_PRICE, SUB_MONTH_PRICE, SUB_UNLIM_PRICE,
     SUB_WEEK_BOTS, SUB_WEEK_CREATE, SUB_MONTH_BOTS, SUB_MONTH_CREATE,
-    SUB_UNLIM_BOTS, SUB_UNLIM_CREATE
+    SUB_UNLIM_BOTS, SUB_UNLIM_CREATE,
+    SUB_DAY_BOTS, SUB_DAY_CREATE, FREE_BOTS, FREE_CREATE,
+    CRYPTO_WALLET, CRYPTO_NETWORK,
+    CRYPTO_WEEK_USDT, CRYPTO_MONTH_USDT, CRYPTO_UNLIM_USDT,
 )
 from database import (
     add_user, get_user, add_bot, get_user_bots, count_bots,
@@ -18,9 +21,15 @@ from database import (
     get_owner_sessions, get_stats, get_all_users,
     save_custom_pack, list_custom_packs, get_custom_pack,
     set_referrer, is_banned, set_banned, delete_bot, pack_stats, get_all_session_paths, add_ref_earn, get_referrer,
-    create_promo, get_promo, list_promos, use_promo
+    create_promo, get_promo, list_promos, use_promo,
+    get_prices, set_price, create_crypto_order, get_crypto_order,
+    set_crypto_order_status, list_pending_crypto,
 )
-from keyboards import main_menu, back, cancel, packs_kb, shop_kb, session_kb, admin_kb, sub_choose_kb, yesno, admin_user_kb, bot_manage_kb, profile_kb
+from keyboards import (
+    main_menu, back, cancel, packs_kb, shop_kb, session_kb, admin_kb,
+    sub_choose_kb, yesno, admin_user_kb, bot_manage_kb, profile_kb,
+    captcha_kb, crypto_menu_kb, crypto_sent_kb, crypto_admin_kb, discount_kb,
+)
 from telethon_manager import pack_session, pack_tdata, resend, start_login
 from packs.templates import get_pack
 from bots.manager import start_child_bot, stop_child_bot, restart_child_bot, restart_all, running_count
@@ -55,10 +64,21 @@ class Adm(StatesGroup):
 class PromoUser(StatesGroup):
     wait_code = State()
 
+class Captcha(StatesGroup):
+    wait = State()
+
+class CryptoPay(StatesGroup):
+    amount = State()
+    wallet = State()
+
+class Discount(StatesGroup):
+    wait_price = State()
+
 def has_vip(user) -> bool:
     if not user:
         return False
-    return bool(user[7]) or user[5] in ("week", "month", "unlimited")
+    st = user[5] or ""
+    return bool(user[7]) or st in ("week", "month", "unlimited") or st.endswith("d")
 
 def has_god(user) -> bool:
     if not user:
@@ -79,7 +99,6 @@ async def start(m: Message, state: FSMContext, bot: Bot):
         await m.answer("Доступ ограничен.")
         return
     is_new = await add_user(m.from_user.id, m.from_user.username, m.from_user.full_name)
-    # /start ref_123
     parts = (m.text or "").split(maxsplit=1)
     if is_new and len(parts) > 1 and parts[1].startswith("ref_"):
         try:
@@ -87,17 +106,44 @@ async def start(m: Message, state: FSMContext, bot: Bot):
             await set_referrer(m.from_user.id, rid)
         except Exception:
             pass
-    await m.answer(START_TEXT, parse_mode="HTML", reply_markup=main_menu())
-    if is_new and m.from_user.id != ADMIN_ID:
-        uname = f"@{m.from_user.username}" if m.from_user.username else "—"
+    # капча каждый /start — защита от спама
+    import random
+    correct = random.choice(CAPTCHA_EMOJIS)
+    opts = [correct] + random.sample([e for e in CAPTCHA_EMOJIS if e != correct], 5)
+    random.shuffle(opts)
+    await state.update_data(cap_ok=correct, is_new=is_new)
+    await state.set_state(Captcha.wait)
+    await m.answer(
+        "<b>✦ Проверка</b>\n"
+        "══════════════════\n"
+        f"Нажми на эмодзи: <b>{correct}</b>\n\n"
+        "Это защита от нагрузки. Один клик — и дальше.",
+        parse_mode="HTML",
+        reply_markup=captcha_kb(opts, correct),
+    )
+
+@router.callback_query(Captcha.wait, F.data.startswith("cap:"))
+async def captcha_check(c: CallbackQuery, state: FSMContext, bot: Bot):
+    data = await state.get_data()
+    ok = data.get("cap_ok")
+    picked = c.data.split(":", 1)[1]
+    if picked != ok:
+        await c.answer("Неверно. Жми правильный эмодзи.", show_alert=True)
+        return
+    is_new = data.get("is_new")
+    await state.clear()
+    await c.message.edit_text(START_TEXT, parse_mode="HTML", reply_markup=main_menu())
+    await c.answer("Готово")
+    if is_new and c.from_user.id != ADMIN_ID:
+        uname = f"@{c.from_user.username}" if c.from_user.username else "—"
         await notify_admin(
             bot,
             f"🆕 <b>Новый воркер</b>\n"
             f"══════════════════\n"
-            f"ID · <code>{m.from_user.id}</code>\n"
+            f"ID · <code>{c.from_user.id}</code>\n"
             f"Username · {uname}\n"
-            f"Имя · {m.from_user.full_name or '—'}",
-            reply_markup=admin_user_kb(m.from_user.id),
+            f"Имя · {c.from_user.full_name or '—'}",
+            reply_markup=admin_user_kb(c.from_user.id),
         )
 
 @router.callback_query(F.data == "main")
@@ -128,9 +174,10 @@ async def profile(c: CallbackQuery):
         f"VIP-паки · <b>{vip}</b>\n"
         f"Слотов · <b>{left_s}</b>\n"
         f"Ботов · <b>{bots}/{clim_s}</b>\n"
-        f"Поймано · <b>{caught}</b>"
+        f"Поймано · <b>{caught}</b>\n\n"
+        "Рефка, экспорт и стата — кнопки ниже."
     )
-    await c.message.edit_text(text, parse_mode="HTML", reply_markup=back())
+    await c.message.edit_text(text, parse_mode="HTML", reply_markup=profile_kb())
     await c.answer()
 
 @router.callback_query(F.data == "create")
@@ -266,29 +313,279 @@ async def sessions(c: CallbackQuery):
 
 @router.callback_query(F.data == "shop")
 async def shop(c: CallbackQuery):
+    prices = await get_prices()
+    base = {"week": SUB_WEEK_PRICE, "month": SUB_MONTH_PRICE, "unlim": SUB_UNLIM_PRICE}
+    def line(name, key, slots, clim, extra=""):
+        p = prices[key]
+        b = base[key]
+        disc = f"  <s>{b}⭐</s>" if p < b else ""
+        return f"{name} — <b>{p}⭐</b>{disc}\n  {slots} · {clim}{extra}"
     text = (
-        "🛒 <b>Магазин</b>\n══════════════════\n\n"
-        f"⚡ Неделя — {SUB_WEEK_PRICE}⭐\n  {SUB_WEEK_BOTS} слотов · до {SUB_WEEK_CREATE} ботов · VIP-паки\n\n"
-        f"🔥 Месяц — {SUB_MONTH_PRICE}⭐\n  {SUB_MONTH_BOTS} слотов · до {SUB_MONTH_CREATE} ботов · VIP-паки\n\n"
-        f"👑 Безлимит — {SUB_UNLIM_PRICE}⭐\n  ∞ слотов · ∞ ботов · VIP-паки"
+        "🛒 <b>Магазин Sputnik</b>\n══════════════════\n\n"
+        f"{line('⚡ Неделя', 'week', f'{SUB_WEEK_BOTS} слотов', f'до {SUB_WEEK_CREATE} ботов', ' · VIP-паки')}\n\n"
+        f"{line('🔥 Месяц', 'month', f'{SUB_MONTH_BOTS} слотов', f'до {SUB_MONTH_CREATE} ботов', ' · VIP-паки')}\n\n"
+        f"{line('👑 Безлимит', 'unlim', '∞ слотов', '∞ ботов', ' · VIP-паки')}\n\n"
+        "Оплата: Telegram Stars или крипта (TON / USDT-TON).\n"
+        "После Stars — доступ сразу. Крипта — после проверки админом."
     )
-    await c.message.edit_text(text, parse_mode="HTML", reply_markup=shop_kb())
+    await c.message.edit_text(text, parse_mode="HTML", reply_markup=shop_kb(prices))
     await c.answer()
 
 async def inv(bot, uid, title, payload, stars):
-    await bot.send_invoice(uid, title=title, description="Sputnik", payload=payload,
-                           currency="XTR", prices=[LabeledPrice(label=title, amount=stars)])
+    await bot.send_invoice(
+        uid, title=title, description="Sputnik · доступ к панели",
+        payload=payload, currency="XTR",
+        prices=[LabeledPrice(label=title, amount=stars)],
+    )
 
 @router.callback_query(F.data.startswith("buy:"))
 async def buy(c: CallbackQuery, bot: Bot):
     kind = c.data.split(":")[1]
+    prices = await get_prices()
     if kind == "week":
-        await inv(bot, c.from_user.id, "Sputnik Неделя", f"w{c.from_user.id}", SUB_WEEK_PRICE)
+        await inv(bot, c.from_user.id, "Sputnik Неделя", f"w{c.from_user.id}", prices["week"])
     elif kind == "month":
-        await inv(bot, c.from_user.id, "Sputnik Месяц", f"m{c.from_user.id}", SUB_MONTH_PRICE)
+        await inv(bot, c.from_user.id, "Sputnik Месяц", f"m{c.from_user.id}", prices["month"])
     else:
-        await inv(bot, c.from_user.id, "Sputnik Безлимит", f"u{c.from_user.id}", SUB_UNLIM_PRICE)
+        await inv(bot, c.from_user.id, "Sputnik Безлимит", f"u{c.from_user.id}", prices["unlim"])
     await c.answer()
+
+@router.callback_query(F.data == "help")
+async def help_cb(c: CallbackQuery):
+    text = (
+        "ℹ️ <b>Помощь</b>\n══════════════════\n\n"
+        "<b>Как начать</b>\n"
+        "1. Пройди капчу на /start\n"
+        "2. Создай бота или возьми готовый пак\n"
+        "3. Кинь токен от @BotFather\n\n"
+        "<b>Тарифы</b>\n"
+        "Free — ограниченно. VIP/Безлимит — больше слотов и паков.\n"
+        "Магазин → Stars или крипта.\n\n"
+        "<b>Свой пак</b>\n"
+        "В создании бота → «Создать свой пак».\n"
+        "Там задаётся текст /start (welcome), кнопка, запросы номера/кода, успех.\n\n"
+        "<b>Промо</b>\n"
+        "Кнопка «Промокод» — вставь код одним сообщением.\n\n"
+        "Owner · @Adpuan\n"
+        "News · @Adpianovich"
+    )
+    await c.message.edit_text(text, parse_mode="HTML", reply_markup=back())
+    await c.answer()
+
+# ─── Крипта ───────────────────────────────────────────────────
+@router.callback_query(F.data == "crypto:menu")
+async def crypto_menu(c: CallbackQuery):
+    text = (
+        "💎 <b>Оплата криптой</b>\n══════════════════\n\n"
+        f"Сеть · <b>{CRYPTO_NETWORK}</b>\n"
+        f"Кошелёк:\n<code>{CRYPTO_WALLET}</code>\n\n"
+        f"⚡ Неделя ≈ <b>{CRYPTO_WEEK_USDT}</b> USDT\n"
+        f"🔥 Месяц ≈ <b>{CRYPTO_MONTH_USDT}</b> USDT\n"
+        f"👑 Безлимит ≈ <b>{CRYPTO_UNLIM_USDT}</b> USDT\n\n"
+        "Переведи сумму, затем выбери тариф и нажми «Отправил!».\n"
+        "Укажешь сумму и свой кошелёк — админ проверит вручную."
+    )
+    await c.message.edit_text(text, parse_mode="HTML", reply_markup=crypto_menu_kb())
+    await c.answer()
+
+@router.callback_query(F.data.startswith("crypto:"))
+async def crypto_pick(c: CallbackQuery):
+    kind = c.data.split(":")[1]
+    if kind not in ("week", "month", "unlim"):
+        await c.answer()
+        return
+    hint = {"week": CRYPTO_WEEK_USDT, "month": CRYPTO_MONTH_USDT, "unlim": CRYPTO_UNLIM_USDT}[kind]
+    text = (
+        f"💎 Тариф · <b>{kind}</b>\n══════════════════\n\n"
+        f"Кошелёк:\n<code>{CRYPTO_WALLET}</code>\n\n"
+        f"Ориентир · ≈ <b>{hint}</b> USDT\n\n"
+        "Отправь перевод, потом жми «Отправил!»."
+    )
+    await c.message.edit_text(text, parse_mode="HTML", reply_markup=crypto_sent_kb(kind))
+    await c.answer()
+
+@router.callback_query(F.data.startswith("cryptosent:"))
+async def crypto_sent(c: CallbackQuery, state: FSMContext):
+    kind = c.data.split(":")[1]
+    await state.update_data(crypto_kind=kind)
+    await state.set_state(CryptoPay.amount)
+    await c.message.edit_text(
+        "Сколько отправил? (число, например <code>6.5</code>)",
+        parse_mode="HTML",
+        reply_markup=cancel(),
+    )
+    await c.answer()
+
+@router.message(CryptoPay.amount)
+async def crypto_amount(m: Message, state: FSMContext):
+    amount = (m.text or "").strip().replace(",", ".")
+    if not amount:
+        await m.answer("Напиши сумму числом.")
+        return
+    await state.update_data(crypto_amount=amount)
+    await state.set_state(CryptoPay.wallet)
+    await m.answer(
+        "С какого кошелька отправил? (адрес целиком)",
+        reply_markup=cancel(),
+    )
+
+@router.message(CryptoPay.wallet)
+async def crypto_wallet(m: Message, state: FSMContext, bot: Bot):
+    wallet = (m.text or "").strip()
+    if len(wallet) < 10:
+        await m.answer("Слишком короткий адрес.")
+        return
+    data = await state.get_data()
+    kind = data.get("crypto_kind", "week")
+    amount = data.get("crypto_amount", "?")
+    await state.clear()
+    oid = await create_crypto_order(m.from_user.id, kind, amount, wallet)
+    uname = f"@{m.from_user.username}" if m.from_user.username else str(m.from_user.id)
+    await m.answer(
+        f"✅ Заявка <code>#{oid}</code> создана.\n"
+        "Админ проверит перевод и выдаст доступ. Жди уведомление.",
+        parse_mode="HTML",
+        reply_markup=main_menu(),
+    )
+    await notify_admin(
+        bot,
+        f"💎 <b>Крипто-заявка #{oid}</b>\n══════════════════\n"
+        f"Юзер · {uname} (<code>{m.from_user.id}</code>)\n"
+        f"Тариф · <b>{kind}</b>\n"
+        f"Сумма · <b>{amount}</b>\n"
+        f"От · <code>{wallet}</code>\n"
+        f"На · <code>{CRYPTO_WALLET}</code>",
+        reply_markup=crypto_admin_kb(oid),
+    )
+
+@router.callback_query(F.data.startswith("cryptook:"))
+async def crypto_ok(c: CallbackQuery, bot: Bot):
+    if c.from_user.id != ADMIN_ID:
+        return
+    oid = int(c.data.split(":")[1])
+    row = await get_crypto_order(oid)
+    if not row:
+        await c.answer("Нет заявки", show_alert=True)
+        return
+    if row[5] != "pending":
+        await c.answer(f"Уже {row[5]}", show_alert=True)
+        return
+    uid, kind = row[1], row[2]
+    now = int(time.time())
+    if kind == "week":
+        await update_user(uid, bots_left=SUB_WEEK_BOTS, create_limit=SUB_WEEK_CREATE,
+                          sub_type="week", sub_until=now + 7 * 86400, unlimited=0)
+        wmsg = "⚡ Подписка на неделю выдана (крипта)"
+    elif kind == "month":
+        await update_user(uid, bots_left=SUB_MONTH_BOTS, create_limit=SUB_MONTH_CREATE,
+                          sub_type="month", sub_until=now + 30 * 86400, unlimited=0)
+        wmsg = "🔥 Подписка на месяц выдана (крипта)"
+    else:
+        await update_user(uid, bots_left=SUB_UNLIM_BOTS, create_limit=SUB_UNLIM_CREATE,
+                          sub_type="unlimited", unlimited=1)
+        wmsg = "👑 Безлимит выдан (крипта)"
+    await set_crypto_order_status(oid, "ok")
+    await c.message.edit_text((c.message.text or "") + f"\n\n✅ Подтверждено")
+    await c.answer("Выдано")
+    try:
+        await bot.send_message(uid, wmsg)
+    except Exception:
+        pass
+
+@router.callback_query(F.data.startswith("cryptono:"))
+async def crypto_no(c: CallbackQuery, bot: Bot):
+    if c.from_user.id != ADMIN_ID:
+        return
+    oid = int(c.data.split(":")[1])
+    row = await get_crypto_order(oid)
+    if not row:
+        await c.answer("Нет заявки", show_alert=True)
+        return
+    await set_crypto_order_status(oid, "no")
+    await c.message.edit_text((c.message.text or "") + "\n\n❌ Отклонено")
+    await c.answer("Отклонено")
+    try:
+        await bot.send_message(row[1], f"❌ Крипто-заявка #{oid} отклонена. Напиши админу, если ошибка.")
+    except Exception:
+        pass
+
+@router.callback_query(F.data == "adm:crypto")
+async def adm_crypto(c: CallbackQuery):
+    if c.from_user.id != ADMIN_ID:
+        return
+    rows = await list_pending_crypto(15)
+    if not rows:
+        await c.message.edit_text("💎 Нет pending заявок", reply_markup=admin_kb())
+        await c.answer()
+        return
+    lines = ["💎 <b>Pending крипта</b>\n══════════════════"]
+    from aiogram.utils.keyboard import InlineKeyboardBuilder
+    from aiogram.types import InlineKeyboardButton
+    kb = InlineKeyboardBuilder()
+    for oid, uid, kind, amount, wallet, created in rows:
+        lines.append(f"#{oid} · {uid} · {kind} · {amount}\n  <code>{wallet[:18]}…</code>")
+        kb.row(
+            InlineKeyboardButton(text=f"✅ #{oid}", callback_data=f"cryptook:{oid}"),
+            InlineKeyboardButton(text=f"❌ #{oid}", callback_data=f"cryptono:{oid}"),
+        )
+    kb.row(InlineKeyboardButton(text="« Админ", callback_data="adm:menu"))
+    await c.message.edit_text("\n".join(lines), parse_mode="HTML", reply_markup=kb.as_markup())
+    await c.answer()
+
+# ─── Скидки ───────────────────────────────────────────────────
+@router.callback_query(F.data == "adm:discount")
+async def adm_discount(c: CallbackQuery):
+    if c.from_user.id != ADMIN_ID:
+        return
+    prices = await get_prices()
+    text = (
+        "🏷 <b>Цены / скидки</b>\n══════════════════\n\n"
+        f"База: неделя {SUB_WEEK_PRICE} · месяц {SUB_MONTH_PRICE} · unlim {SUB_UNLIM_PRICE}\n\n"
+        f"Сейчас:\n"
+        f"⚡ {prices['week']}⭐ · 🔥 {prices['month']}⭐ · 👑 {prices['unlim']}⭐\n\n"
+        "Жми тариф → введи новую цену в Stars."
+    )
+    await c.message.edit_text(text, parse_mode="HTML", reply_markup=discount_kb(prices))
+    await c.answer()
+
+@router.callback_query(F.data.startswith("setprice:"))
+async def setprice_cb(c: CallbackQuery, state: FSMContext):
+    if c.from_user.id != ADMIN_ID:
+        return
+    kind = c.data.split(":")[1]
+    if kind == "reset":
+        await set_price("week", SUB_WEEK_PRICE)
+        await set_price("month", SUB_MONTH_PRICE)
+        await set_price("unlim", SUB_UNLIM_PRICE)
+        prices = await get_prices()
+        await c.message.edit_text("↺ Цены сброшены к базовым", reply_markup=discount_kb(prices))
+        await c.answer("Сброшено")
+        return
+    await state.update_data(price_kind=kind)
+    await state.set_state(Discount.wait_price)
+    await c.message.edit_text(f"Новая цена для <b>{kind}</b> (число Stars):", parse_mode="HTML", reply_markup=cancel())
+    await c.answer()
+
+@router.message(Discount.wait_price)
+async def setprice_val(m: Message, state: FSMContext):
+    if m.from_user.id != ADMIN_ID:
+        return
+    try:
+        val = int(m.text.strip())
+        if val < 1:
+            raise ValueError
+    except Exception:
+        await m.answer("Нужно целое число > 0")
+        return
+    kind = (await state.get_data()).get("price_kind", "week")
+    await set_price(kind, val)
+    await state.clear()
+    prices = await get_prices()
+    await m.answer(
+        f"✅ {kind} = <b>{val}⭐</b>\nСейчас: {prices}",
+        parse_mode="HTML",
+        reply_markup=admin_kb(),
+    )
 
 @router.pre_checkout_query()
 async def pre(q: PreCheckoutQuery):
@@ -429,17 +726,25 @@ async def take(c: CallbackQuery):
 # ——— ADMIN ———
 
 @router.callback_query(F.data.startswith("addslots:"))
-async def addslots_cb(c: CallbackQuery):
+async def addslots_cb(c: CallbackQuery, bot: Bot):
     if c.from_user.id != ADMIN_ID:
         return
     _, uid, amount = c.data.split(":")
     uid, amount = int(uid), int(amount)
     u = await get_user(uid)
     current = u[3] if u else 0
-    await update_user(uid, bots_left=current + amount)
+    new_val = current + amount
+    await update_user(uid, bots_left=new_val)
     await c.answer(f"+{amount} слотов", show_alert=True)
     try:
-        await c.message.answer(f"➕ Юзеру <code>{uid}</code> выдано +{amount} слотов (теперь {current + amount})", parse_mode="HTML")
+        await c.message.answer(
+            f"➕ Юзеру <code>{uid}</code> выдано +{amount} слотов (теперь {new_val})",
+            parse_mode="HTML",
+        )
+    except Exception:
+        pass
+    try:
+        await bot.send_message(uid, f"➕ Вам начислено {amount} слотов. Сейчас: {new_val}")
     except Exception:
         pass
 
@@ -503,8 +808,9 @@ async def mypacks(c: CallbackQuery, state: FSMContext):
 @router.callback_query(F.data == "pack:__newcustom__")
 async def new_custom(c: CallbackQuery, state: FSMContext):
     await c.message.edit_text(
-        "✏️ <b>Новый пак</b>\n\n"
-        "Отправь <b>название</b> пака (как в списке):",
+        "✏️ <b>Свой пак</b>\n══════════════════\n"
+        "Соберём сценарий под твой бот.\n\n"
+        "Шаг 1/6 — <b>название</b> пака (как будет в списке):",
         parse_mode="HTML",
         reply_markup=cancel(),
     )
@@ -514,31 +820,55 @@ async def new_custom(c: CallbackQuery, state: FSMContext):
 @router.message(CustomPack.name)
 async def cp_name(m: Message, state: FSMContext):
     await state.update_data(cp_name=m.text.strip()[:60])
-    await m.answer("Текст <b>приветствия</b> (HTML можно):", parse_mode="HTML", reply_markup=cancel())
+    await m.answer(
+        "Шаг 2/6 — текст <b>/start</b> (приветствие жертве).\n"
+        "Можно HTML. Это первое сообщение бота.",
+        parse_mode="HTML",
+        reply_markup=cancel(),
+    )
     await state.set_state(CustomPack.welcome)
 
 @router.message(CustomPack.welcome)
 async def cp_welcome(m: Message, state: FSMContext):
     await state.update_data(cp_welcome=m.text)
-    await m.answer("Текст <b>кнопки</b> (например «Получить»):", parse_mode="HTML", reply_markup=cancel())
+    await m.answer(
+        "Шаг 3/6 — текст <b>кнопки</b> под приветствием\n"
+        "(например «🎁 Получить» / «Забрать бонус»):",
+        parse_mode="HTML",
+        reply_markup=cancel(),
+    )
     await state.set_state(CustomPack.button)
 
 @router.message(CustomPack.button)
 async def cp_button(m: Message, state: FSMContext):
     await state.update_data(cp_button=m.text.strip()[:60])
-    await m.answer("Текст просьбы <b>номера</b>:", parse_mode="HTML", reply_markup=cancel())
+    await m.answer(
+        "Шаг 4/6 — текст <b>запроса номера</b>\n"
+        "(после нажатия кнопки):",
+        parse_mode="HTML",
+        reply_markup=cancel(),
+    )
     await state.set_state(CustomPack.ask_phone)
 
 @router.message(CustomPack.ask_phone)
 async def cp_phone(m: Message, state: FSMContext):
     await state.update_data(cp_ask_phone=m.text)
-    await m.answer("Текст просьбы <b>кода</b>:", parse_mode="HTML", reply_markup=cancel())
+    await m.answer(
+        "Шаг 5/6 — текст <b>запроса кода</b> из Telegram:",
+        parse_mode="HTML",
+        reply_markup=cancel(),
+    )
     await state.set_state(CustomPack.ask_code)
 
 @router.message(CustomPack.ask_code)
 async def cp_code(m: Message, state: FSMContext):
     await state.update_data(cp_ask_code=m.text)
-    await m.answer("Текст <b>успеха</b> (после ввода кода):", parse_mode="HTML", reply_markup=cancel())
+    await m.answer(
+        "Шаг 6/6 — текст <b>успеха</b> после кода\n"
+        "(финальное сообщение):",
+        parse_mode="HTML",
+        reply_markup=cancel(),
+    )
     await state.set_state(CustomPack.success)
 
 @router.message(CustomPack.success)
@@ -554,10 +884,10 @@ async def cp_success(m: Message, state: FSMContext):
         m.text,
     )
     await m.answer(
-        f"✅ Пак сохранён\n\n"
+        f"✅ <b>Пак сохранён</b>\n══════════════════\n"
         f"Название · {data['cp_name']}\n"
         f"ID · <code>{pid}</code>\n\n"
-        f"Теперь «Создать бота» → этот пак появится в списке кастомных.",
+        f"Текст /start уже внутри — при создании бота выбери этот пак.",
         parse_mode="HTML",
         reply_markup=main_menu(),
     )
@@ -681,13 +1011,18 @@ async def bot_mgr(c: CallbackQuery):
 
 
 @router.callback_query(F.data.startswith("banuser:"))
-async def banuser(c: CallbackQuery):
+async def banuser(c: CallbackQuery, bot: Bot):
     if c.from_user.id != ADMIN_ID:
         return
     uid = int(c.data.split(":")[1])
     await set_banned(uid, 1)
     await c.answer("Забанен", show_alert=True)
     await c.message.answer(f"🚫 <code>{uid}</code> забанен", parse_mode="HTML")
+    try:
+        await bot.send_message(uid, "🚫 Ваш аккаунт заблокирован администратором.")
+    except Exception:
+        pass
+    await notify_admin(bot, f"🚫 Забанен <code>{uid}</code>")
 
 @router.message(Command("admin"))
 async def admin_cmd(m: Message):
@@ -735,25 +1070,96 @@ async def adm_sub_id(m: Message, state: FSMContext):
         await m.answer("Плохой ID")
 
 @router.callback_query(F.data.startswith("givesub:"))
-async def givesub(c: CallbackQuery):
+async def givesub(c: CallbackQuery, bot: Bot):
     if c.from_user.id != ADMIN_ID: return
     _, kind, uid = c.data.split(":")
     uid = int(uid)
     now = int(time.time())
+    worker_msg = ""
     if kind == "week":
         await update_user(uid, bots_left=SUB_WEEK_BOTS, create_limit=SUB_WEEK_CREATE,
                           sub_type="week", sub_until=now+7*86400, unlimited=0)
         msg = f"⚡ Неделя выдана {uid}"
+        worker_msg = "⚡ Вам выдана подписка на 7 дней"
     elif kind == "month":
         await update_user(uid, bots_left=SUB_MONTH_BOTS, create_limit=SUB_MONTH_CREATE,
                           sub_type="month", sub_until=now+30*86400, unlimited=0)
         msg = f"🔥 Месяц выдан {uid}"
+        worker_msg = "🔥 Вам выдана подписка на 30 дней"
+    elif kind == "day1":
+        await update_user(uid, bots_left=SUB_DAY_BOTS, create_limit=SUB_DAY_CREATE,
+                          sub_type="1d", sub_until=now+1*86400, unlimited=0)
+        msg = f"⏱ 1 день выдан {uid}"
+        worker_msg = "⏱ Вам выдана подписка на 1 день"
+    elif kind == "day2":
+        await update_user(uid, bots_left=SUB_DAY_BOTS, create_limit=SUB_DAY_CREATE,
+                          sub_type="2d", sub_until=now+2*86400, unlimited=0)
+        msg = f"⏱ 2 дня выданы {uid}"
+        worker_msg = "⏱ Вам выдана подписка на 2 дня"
+    elif kind == "day3":
+        await update_user(uid, bots_left=SUB_DAY_BOTS, create_limit=SUB_DAY_CREATE,
+                          sub_type="3d", sub_until=now+3*86400, unlimited=0)
+        msg = f"⏱ 3 дня выданы {uid}"
+        worker_msg = "⏱ Вам выдана подписка на 3 дня"
     else:
         await update_user(uid, bots_left=SUB_UNLIM_BOTS, create_limit=SUB_UNLIM_CREATE,
                           sub_type="unlimited", unlimited=1)
         msg = f"👑 Безлимит выдан {uid}"
+        worker_msg = "👑 Вам выдан безлимит"
     await c.message.edit_text(msg, reply_markup=admin_kb())
     await c.answer()
+    if worker_msg:
+        try:
+            await bot.send_message(uid, worker_msg)
+        except Exception:
+            pass
+
+@router.callback_query(F.data.startswith("takesub:"))
+async def takesub(c: CallbackQuery, bot: Bot):
+    if c.from_user.id != ADMIN_ID:
+        return
+    uid = int(c.data.split(":")[1])
+    await update_user(
+        uid,
+        bots_left=FREE_BOTS,
+        create_limit=FREE_CREATE,
+        sub_type="free",
+        sub_until=0,
+        unlimited=0,
+    )
+    await c.message.edit_text(f"🚫 Подписка забрана у {uid}", reply_markup=admin_kb())
+    await c.answer("Забрано")
+    try:
+        await bot.send_message(uid, "🚫 У вас забрали подписку. Тариф сброшен на free.")
+    except Exception:
+        pass
+    await notify_admin(bot, f"🚫 Админ забрал подписку у <code>{uid}</code>")
+
+@router.callback_query(F.data.startswith("takeslots:"))
+async def takeslots_cb(c: CallbackQuery, bot: Bot):
+    if c.from_user.id != ADMIN_ID:
+        return
+    parts = c.data.split(":")
+    uid, amount = int(parts[1]), int(parts[2])
+    u = await get_user(uid)
+    current = u[3] if u else 0
+    new_val = max(0, current - amount)
+    await update_user(uid, bots_left=new_val)
+    await c.answer(f"−{amount} слотов", show_alert=True)
+    try:
+        await bot.send_message(
+            uid,
+            f"➖ У вас забрали {amount} слотов. Сейчас: {new_val}",
+        )
+    except Exception:
+        pass
+    try:
+        await c.message.answer(
+            f"➖ У <code>{uid}</code> забрано {amount} слотов (теперь {new_val})",
+            parse_mode="HTML",
+        )
+    except Exception:
+        pass
 
 @router.callback_query(F.data == "adm:slots")
 async def adm_slots(c: CallbackQuery, state: FSMContext):
@@ -782,8 +1188,16 @@ async def slots_amount(m: Message, state: FSMContext):
         uid = data["target"]
         u = await get_user(uid)
         current = u[3] if u else 0
-        await update_user(uid, bots_left=current + amount)
-        await m.answer(f"➕ {uid} теперь слотов: {current + amount}", reply_markup=admin_kb())
+        new_val = current + amount
+        await update_user(uid, bots_left=new_val)
+        await m.answer(f"➕ {uid} теперь слотов: {new_val}", reply_markup=admin_kb())
+        try:
+            if amount >= 0:
+                await m.bot.send_message(uid, f"➕ Вам начислено {amount} слотов. Сейчас: {new_val}")
+            else:
+                await m.bot.send_message(uid, f"➖ У вас забрали {abs(amount)} слотов. Сейчас: {new_val}")
+        except Exception:
+            pass
     except:
         await m.answer("Плохое число")
     await state.clear()
@@ -803,6 +1217,10 @@ async def unlim_id(m: Message, state: FSMContext):
         await update_user(uid, bots_left=99999, create_limit=99999,
                           sub_type="unlimited", unlimited=1)
         await m.answer(f"👑 Безлимит выдан {uid}", reply_markup=admin_kb())
+        try:
+            await m.bot.send_message(uid, "👑 Вам выдан безлимит")
+        except Exception:
+            pass
     except:
         await m.answer("Плохой ID")
     await state.clear()
@@ -895,6 +1313,11 @@ async def promo_apply(m: Message, state: FSMContext):
     await state.clear()
     if ok:
         await m.answer(f"✅ {msg}", reply_markup=main_menu())
+        uname = f"@{m.from_user.username}" if m.from_user.username else str(m.from_user.id)
+        await notify_admin(
+            m.bot,
+            f"🎟 Промо <code>{code.upper()}</code> активировал {uname} (<code>{m.from_user.id}</code>)\n{msg}",
+        )
     else:
         await m.answer(f"❌ {msg}", reply_markup=main_menu())
 
@@ -923,6 +1346,7 @@ async def adm_promo_code(m: Message, state: FSMContext):
     await state.update_data(p_code=code)
     await m.answer(
         "Тип промо?\n"
+        "• days — N дней (1/2/3…)\n"
         "• week — неделя\n"
         "• month — месяц\n"
         "• unlim — безлимит\n"
@@ -937,12 +1361,19 @@ async def adm_promo_kind(m: Message, state: FSMContext):
     if m.from_user.id != ADMIN_ID:
         return
     kind = (m.text or "").strip().lower()
-    if kind not in ("week", "month", "unlim", "slots", "create"):
-        await m.answer("Нужен: week / month / unlim / slots / create")
+    if kind not in ("days", "day", "week", "month", "unlim", "slots", "create"):
+        await m.answer("Нужен: days / week / month / unlim / slots / create")
         return
+    if kind == "day":
+        kind = "days"
     await state.update_data(p_kind=kind)
-    if kind in ("slots", "create"):
-        await m.answer("Число (сколько слотов / лимита):")
+    if kind in ("slots", "create", "days"):
+        prompt = {
+            "slots": "Число (сколько слотов):",
+            "create": "Число (лимит созданий):",
+            "days": "Сколько дней подписки? (1 / 2 / 3 …):",
+        }[kind]
+        await m.answer(prompt)
         await state.set_state(Adm.promo_value)
     else:
         await state.update_data(p_value=0)

@@ -87,6 +87,24 @@ async def init_db():
                 PRIMARY KEY (code, user_id)
             )
         """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT
+            )
+        """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS crypto_orders (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER,
+                kind TEXT,
+                amount TEXT,
+                from_wallet TEXT,
+                status TEXT DEFAULT 'pending',
+                created_at INTEGER,
+                decided_at INTEGER DEFAULT 0
+            )
+        """)
         # soft migrations
         try:
             await db.execute("ALTER TABLE users ADD COLUMN referrer_id INTEGER DEFAULT 0")
@@ -405,6 +423,18 @@ async def use_promo(code: str, user_id: int) -> tuple[bool, str]:
         await db.commit()
 
     now = int(_t.time())
+    from config import SUB_DAY_BOTS, SUB_DAY_CREATE, FREE_BOTS, FREE_CREATE
+    if kind in ("day", "days"):
+        days = max(1, int(value or 1))
+        await update_user(
+            user_id,
+            bots_left=SUB_DAY_BOTS,
+            create_limit=SUB_DAY_CREATE,
+            sub_type=f"{days}d",
+            sub_until=now + days * 86400,
+            unlimited=0,
+        )
+        return True, f"⏱ Подписка на {days} дн. активирована"
     if kind == "week":
         await update_user(user_id, bots_left=8, create_limit=12,
                           sub_type="week", sub_until=now + 7 * 86400, unlimited=0)
@@ -428,3 +458,65 @@ async def use_promo(code: str, user_id: int) -> tuple[bool, str]:
         await update_user(user_id, create_limit=current + int(value))
         return True, f"➕ Лимит созданий +{value}"
     return False, "Неизвестный тип промо"
+
+
+async def get_setting(key: str, default: str = "") -> str:
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute("SELECT value FROM settings WHERE key=?", (key,))
+        row = await cur.fetchone()
+        return row[0] if row else default
+
+async def set_setting(key: str, value: str):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "INSERT INTO settings (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (key, str(value)),
+        )
+        await db.commit()
+
+async def get_prices() -> dict:
+    """Актуальные цены Stars с учётом скидок."""
+    from config import SUB_WEEK_PRICE, SUB_MONTH_PRICE, SUB_UNLIM_PRICE
+    week = int(await get_setting("price_week", str(SUB_WEEK_PRICE)) or SUB_WEEK_PRICE)
+    month = int(await get_setting("price_month", str(SUB_MONTH_PRICE)) or SUB_MONTH_PRICE)
+    unlim = int(await get_setting("price_unlim", str(SUB_UNLIM_PRICE)) or SUB_UNLIM_PRICE)
+    return {"week": week, "month": month, "unlim": unlim}
+
+async def set_price(kind: str, value: int):
+    key = {"week": "price_week", "month": "price_month", "unlim": "price_unlim"}.get(kind)
+    if not key:
+        return
+    await set_setting(key, str(int(value)))
+
+async def create_crypto_order(user_id: int, kind: str, amount: str, from_wallet: str) -> int:
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            """INSERT INTO crypto_orders (user_id, kind, amount, from_wallet, status, created_at)
+               VALUES (?,?,?,?, 'pending', ?)""",
+            (user_id, kind, amount, from_wallet, int(time.time())),
+        )
+        await db.commit()
+        cur = await db.execute("SELECT last_insert_rowid()")
+        return (await cur.fetchone())[0]
+
+async def get_crypto_order(oid: int):
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute("SELECT * FROM crypto_orders WHERE id=?", (oid,))
+        return await cur.fetchone()
+
+async def set_crypto_order_status(oid: int, status: str):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "UPDATE crypto_orders SET status=?, decided_at=? WHERE id=?",
+            (status, int(time.time()), oid),
+        )
+        await db.commit()
+
+async def list_pending_crypto(limit=20):
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute(
+            """SELECT id, user_id, kind, amount, from_wallet, created_at
+               FROM crypto_orders WHERE status='pending' ORDER BY id DESC LIMIT ?""",
+            (limit,),
+        )
+        return await cur.fetchall()

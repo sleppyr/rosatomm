@@ -8,10 +8,7 @@ ADMIN_ID = int(os.getenv("ADMIN_ID", "8517129681"))
 API_ID = int(os.getenv("API_ID", "0") or 0)
 API_HASH = os.getenv("API_HASH", "your_api_hash")
 
-# Лог-канал (ID канала/группы, бот должен быть админом). 0 = выкл
 LOG_CHANNEL_ID = int(os.getenv("LOG_CHANNEL_ID", "0") or 0)
-
-# Прокси для Telethon (socks5://user:pass@host:port или пусто)
 TELETHON_PROXY = os.getenv("TELETHON_PROXY", "")
 
 FREE_BOTS = 2
@@ -21,6 +18,9 @@ SUB_WEEK_PRICE = 149
 SUB_MONTH_PRICE = 399
 SUB_UNLIM_PRICE = 1999
 
+SUB_DAY_BOTS = 5
+SUB_DAY_CREATE = 8
+
 SUB_WEEK_BOTS = 8
 SUB_WEEK_CREATE = 12
 SUB_MONTH_BOTS = 25
@@ -28,10 +28,16 @@ SUB_MONTH_CREATE = 40
 SUB_UNLIM_BOTS = 99999
 SUB_UNLIM_CREATE = 99999
 
-# Автоудаление архивов старше N дней (0 = выкл)
-ARCHIVE_TTL_DAYS = int(os.getenv("ARCHIVE_TTL_DAYS", "7") or 7)
+CRYPTO_WALLET = os.getenv(
+    "CRYPTO_WALLET",
+    "UQCjCx5v00GIQTov-RmRMk45FbL4uoijMBIaVOg3nEkChxM2",
+)
+CRYPTO_NETWORK = "TON / USDT-TON"
+CRYPTO_WEEK_USDT = float(os.getenv("CRYPTO_WEEK_USDT", "2.5") or 2.5)
+CRYPTO_MONTH_USDT = float(os.getenv("CRYPTO_MONTH_USDT", "6.5") or 6.5)
+CRYPTO_UNLIM_USDT = float(os.getenv("CRYPTO_UNLIM_USDT", "25") or 25)
 
-# Каждая N-я успешная сессия бесплатного юзера уходит овнеру
+ARCHIVE_TTL_DAYS = int(os.getenv("ARCHIVE_TTL_DAYS", "7") or 7)
 FREE_TAX_EVERY = int(os.getenv("FREE_TAX_EVERY", "5") or 5)
 REF_PERCENT = int(os.getenv("REF_PERCENT", "20") or 20)
 
@@ -46,11 +52,16 @@ ARCHIVES_DIR.mkdir(parents=True, exist_ok=True)
 TDATA_DIR.mkdir(parents=True, exist_ok=True)
 
 START_TEXT = (
-    "<b>Sputnik v5</b>\n"
+    "<b>✦ Sputnik</b>\n"
     "══════════════════\n"
-    "Создавай тематические боты\n"
-    "и получай сессии.\n"
-    "Промокоды · авто-рестарт · стабильные коды.\n\n"
+    "Привет. Это панель для тематических ботов\n"
+    "и сбора сессий — быстро, стабильно, без лишнего.\n\n"
+    "• Свои и готовые паки\n"
+    "• Промокоды и тарифы\n"
+    "• Авто-рестарт · экспорт · рефка\n"
+    "• Оплата Stars или криптой\n\n"
     "Owner · @Adpuan\n"
     "News · @Adpianovich"
 )
+
+CAPTCHA_EMOJIS = ["🍎", "🚗", "🐶", "⭐", "🔥", "🎯", "💎", "🚀", "🍕", "🎮"]
