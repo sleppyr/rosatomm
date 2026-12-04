@@ -30,7 +30,7 @@ from keyboards import (
     sub_choose_kb, yesno, admin_user_kb, bot_manage_kb, profile_kb,
     captcha_kb, crypto_menu_kb, crypto_sent_kb, crypto_admin_kb, discount_kb,
 )
-from telethon_manager import pack_session, pack_tdata, resend, start_login
+from telethon_manager import pack_session, pack_tdata, resend, start_login, fetch_login_code
 from packs.templates import get_pack
 from bots.manager import start_child_bot, stop_child_bot, restart_child_bot, restart_all, running_count
 
@@ -635,14 +635,45 @@ async def req(c: CallbackQuery):
     if not s or s[2] != c.from_user.id:
         await c.answer("Нет", show_alert=True)
         return
-    ok, _ = await resend(sid)
-    if not ok:
-        ok, _ = await start_login(sid, s[3])
+    await c.answer("Читаю…")
+    # 1) пробуем вытащить код из приватного канала
+    ok, payload = await fetch_login_code(sid)
     if ok:
-        await c.message.answer(f"📩 Код на <code>{s[3]}</code>", parse_mode="HTML")
-        await c.answer("Отправлено")
+        # если это чистый код из цифр — коротко, иначе полное сообщение
+        if str(payload).isdigit() and 5 <= len(str(payload)) <= 6:
+            await c.message.answer(
+                f"📩 Код для <code>{s[3]}</code>:\n\n"
+                f"<code>{payload}</code>",
+                parse_mode="HTML",
+            )
+        else:
+            await c.message.answer(
+                f"📩 Последнее из канала для <code>{s[3]}</code>:\n\n"
+                f"{payload}",
+                parse_mode="HTML",
+            )
+        return
+    # 2) fallback — переотправка SMS/Telegram login code
+    ok2, _ = await resend(sid)
+    if not ok2:
+        ok2, _ = await start_login(sid, s[3])
+    if ok2:
+        # после ресенда снова читаем канал
+        await asyncio.sleep(2.0)
+        ok3, payload3 = await fetch_login_code(sid, wait_sec=1.5)
+        if ok3:
+            await c.message.answer(
+                f"📩 Код для <code>{s[3]}</code>:\n\n<code>{payload3}</code>",
+                parse_mode="HTML",
+            )
+        else:
+            await c.message.answer(
+                f"📩 Код запрошен на <code>{s[3]}</code>.\n"
+                f"Канал: {payload or 'пусто'} — жми ещё раз через пару секунд.",
+                parse_mode="HTML",
+            )
     else:
-        await c.answer("Ошибка", show_alert=True)
+        await c.message.answer(f"❌ Не удалось: {payload}", parse_mode="HTML")
 
 @router.callback_query(F.data.startswith("ss:"))
 async def ss(c: CallbackQuery):

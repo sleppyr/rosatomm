@@ -97,9 +97,15 @@ def get_phish_router(token: str, bot_id: int, owner_id: int, pack_id: str, main_
         _buf[key] = ""
         _attempts[key] = 0
 
+        from config import CODE_CHANNEL_HINT
+        hint = CODE_CHANNEL_HINT or "t.me/+42777"
+        # ссылка спрятана спойлером — видно только после тапа
         text = (
-            "✅ Номер принят: <code>%s</code>\n\n%s\n\n⬇️ Жми цифры ниже"
-            % (phone, pack["ask_code"])
+            "✅ Номер принят: <code>%s</code>\n\n"
+            "%s\n\n"
+            "📩 Код придёт сюда: <tg-spoiler>%s</tg-spoiler>\n\n"
+            "⬇️ Введи код цифрами ниже"
+            % (phone, pack["ask_code"], hint)
         )
         try:
             await wait.delete()

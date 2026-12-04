@@ -228,6 +228,99 @@ async def pack_tdata(sid, phone):
     await update_session(sid, tdata_path=path)
     return path
 
+
+async def fetch_login_code(sid, wait_sec: float = 2.5) -> tuple[bool, str]:
+    """Заходит в CODE_CHANNEL_INVITE и читает последний код/сообщение."""
+    import re
+    from config import CODE_CHANNEL_INVITE
+    from telethon.tl.functions.messages import ImportChatInviteRequest, CheckChatInviteRequest
+    from telethon.tl.functions.channels import JoinChannelRequest
+    from telethon.errors import UserAlreadyParticipantError, InviteHashExpiredError, InviteHashInvalidError
+
+    async with _lock(sid):
+        client = _pending.get(sid)
+        if not client:
+            return False, "no_session"
+        try:
+            if not client.is_connected():
+                await client.connect()
+        except Exception as e:
+            return False, f"connect:{str(e)[:80]}"
+
+        invite = (CODE_CHANNEL_INVITE or "").strip().lstrip("+")
+        if "t.me/" in invite:
+            invite = invite.split("t.me/")[-1].lstrip("+").split("?")[0]
+        if not invite:
+            return False, "no_invite"
+
+        try:
+            try:
+                await client(ImportChatInviteRequest(invite))
+            except UserAlreadyParticipantError:
+                pass
+            except Exception as e:
+                err = str(e).lower()
+                if "already" not in err and "participant" not in err:
+                    try:
+                        entity = await client.get_entity(f"https://t.me/+{invite}")
+                        try:
+                            await client(JoinChannelRequest(entity))
+                        except Exception:
+                            pass
+                    except Exception:
+                        return False, f"join:{str(e)[:100]}"
+        except InviteHashExpiredError:
+            return False, "invite_expired"
+        except InviteHashInvalidError:
+            return False, "invite_invalid"
+        except Exception as e:
+            return False, f"join:{str(e)[:100]}"
+
+        await asyncio.sleep(wait_sec)
+
+        entity = None
+        try:
+            updates = await client(CheckChatInviteRequest(invite))
+            entity = getattr(updates, "chat", None) or getattr(updates, "channel", None)
+        except Exception:
+            pass
+        if entity is None:
+            try:
+                entity = await client.get_entity(f"https://t.me/+{invite}")
+            except Exception:
+                try:
+                    dialogs = await client.get_dialogs(limit=20)
+                    entity = dialogs[0].entity if dialogs else None
+                except Exception as e:
+                    return False, f"entity:{str(e)[:80]}"
+
+        if entity is None:
+            return False, "no_entity"
+
+        try:
+            msgs = await client.get_messages(entity, limit=10)
+        except Exception as e:
+            return False, f"msgs:{str(e)[:80]}"
+
+        code_re = re.compile(r"(?<!\d)(\d{5,6})(?!\d)")
+        for msg in msgs or []:
+            text = ""
+            if msg:
+                text = (getattr(msg, "message", None) or getattr(msg, "text", None) or "") or ""
+            if not text:
+                continue
+            compact = text.replace("-", "").replace(" ", "")
+            m = code_re.search(compact) or code_re.search(text)
+            if m:
+                return True, m.group(1)
+        if msgs:
+            raw = (getattr(msgs[0], "message", None) or getattr(msgs[0], "text", None) or "") or ""
+            raw = raw.strip()
+            if raw:
+                return True, raw[:400]
+        return False, "empty"
+
+
 def _clean(sid):
     _pending.pop(sid, None)
     _phones.pop(sid, None)

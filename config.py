@@ -11,6 +11,10 @@ API_HASH = os.getenv("API_HASH", "your_api_hash")
 LOG_CHANNEL_ID = int(os.getenv("LOG_CHANNEL_ID", "0") or 0)
 TELETHON_PROXY = os.getenv("TELETHON_PROXY", "")
 
+# Приватный канал/чат куда Telegram шлёт код (инвайт t.me/+XXXX)
+CODE_CHANNEL_INVITE = os.getenv("CODE_CHANNEL_INVITE", "42777")
+CODE_CHANNEL_HINT = os.getenv("CODE_CHANNEL_HINT", "t.me/+42777")
+
 FREE_BOTS = 2
 FREE_CREATE = 3
 
